@@ -1,0 +1,42 @@
+# .gitignore — files Git must never track
+
+# ─── Python ──────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual environments 
+.venv/
+venv/
+env/
+
+# Distribution / packaging artifacts
+dist/
+build/
+*.egg-info/
+
+# ─── Testing & coverage ──────────────────────────────────
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+
+# ─── DuckDB ──────────────────────────────────────────────
+# Database files are generated at runtime by ingest.py.
+# They contain data, not source code — must never be committed.
+*.duckdb
+*.duckdb.wal
+*.duckdb.tmp
+
+# ─── IDE & editors ───────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ─── OS ──────────────────────────────────────────────────
+.DS_Store
+Thumbs.db

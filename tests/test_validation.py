@@ -1,0 +1,275 @@
+"""
+TDD test suite for src/validation.py.
+
+Coverage strategy
+-----------------
+Each test pins ONE rule from the SPEC or one piece of business logic.
+The suite intentionally avoids re-testing Pydantic's own machinery
+(e.g. that EmailStr catches "not-an-email") and focuses on the rules
+WE add.
+
+Organization
+------------
+* TestCustomerValidation    — record-level rules for CustomerProfile
+* TestMembershipValidation  — record-level rules for Membership
+* TestValidationResult      — the structure used to log exclusions
+* TestSyncEligibility       — the business rule that gates the output
+"""
+
+import pytest
+
+# NOTE :
+# These imports MUST work even before validation.py is implemented.
+# A skeleton validation.py is shiped alongside the tests.
+from src.validation import (
+    CustomerProfile,
+    Membership,
+    ValidationResult,
+    validate_customer,
+    validate_membership,
+    check_sync_eligibility,
+)
+
+
+# ===========================================================================
+# CustomerProfile
+# ===========================================================================
+
+class TestCustomerValidation:
+    """Record-level validation rules for CustomerProfile."""
+
+    def test_happy_path_passes(self, valid_customer_profile_dict):
+        """A fully-populated, SPEC-compliant dict yields a valid customer."""
+        customer, result = validate_customer(valid_customer_profile_dict)
+        assert result.is_valid, f"Expected valid, got errors: {result.errors}"
+        assert customer is not None
+        assert customer.source_id == "12345"
+
+    @pytest.mark.parametrize(
+        "missing_field",
+        [
+            "source_type", "source_id", "guest_type",
+            "last_name", "first_name", "etl_metadata",
+        ],
+    )
+    def test_missing_required_field_fails(self, valid_customer_profile_dict, missing_field):
+        """Each Required field must trigger a validation error if absent."""
+        bad = {**valid_customer_profile_dict}
+        del bad[missing_field]
+        customer, result = validate_customer(bad)
+        assert not result.is_valid
+        assert customer is None
+        # The error message MUST mention the missing field so the reviewer
+        # can tell which rule was violated. This is so we'd know
+        #  WHY a given row was excluded".
+        assert any(missing_field in err for err in result.errors)
+
+    def test_invalid_guest_type_fails(self, valid_customer_profile_dict):
+        """guest_type is an enum: one of {member, non_member}."""
+        bad = {**valid_customer_profile_dict, "guest_type": "vip_member"}
+        _, result = validate_customer(bad)
+        assert not result.is_valid
+
+    @pytest.mark.parametrize(
+        "bad_kana",
+        [
+            "ヤマダ",        # katakana — wrong script
+            "Yamada",       # latin — wrong script
+            "山田",          # kanji — wrong script (kana fields are phonetic)
+        ],
+    )
+    def test_non_hiragana_kana_fails(self, valid_customer_profile_dict, bad_kana):
+        """last_name_kana / first_name_kana are full-width Hiragana only."""
+        bad = {**valid_customer_profile_dict, "last_name_kana": bad_kana}
+        _, result = validate_customer(bad)
+        assert not result.is_valid
+
+    def test_invalid_birthday_format_fails(self, valid_customer_profile_dict):
+        """birthday is strictly YYYY-MM-DD (no time component)."""
+        bad = {**valid_customer_profile_dict, "birthday": "1975/04/12"}
+        _, result = validate_customer(bad)
+        assert not result.is_valid
+
+    def test_invalid_created_at_format_fails(self, valid_customer_profile_dict):
+        """customer.created_at is YYYY-MM-DD HH:mm:ss (datetime)."""
+        bad = {**valid_customer_profile_dict, "created_at": "2024-08-14"}  # date only — wrong
+        _, result = validate_customer(bad)
+        assert not result.is_valid
+
+    def test_invalid_email_format_fails(self, valid_customer_profile_dict):
+        """each email must be a valid email format (RFC 5322 via EmailStr)."""
+        bad = {
+            **valid_customer_profile_dict,
+            "emails": [{"is_primary": True, "email": "not-an-email"}],
+        }
+        _, result = validate_customer(bad)
+        assert not result.is_valid
+
+    def test_intra_record_duplicate_emails_fails(self, valid_customer_profile_dict):
+        """Duplicate email addresses within the same record are not permitted."""
+        bad = {
+            **valid_customer_profile_dict,
+            "emails": [
+                {"is_primary": True, "email": "dup@example.com"},
+                {"is_primary": False, "email": "dup@example.com"},
+            ],
+        }
+        _, result = validate_customer(bad)
+        assert not result.is_valid
+
+    def test_invalid_phone_country_code_fails(self, valid_customer_profile_dict):
+        """country_code must be normalized to E.164 (starts with '+', digits only)."""
+        bad = {
+            **valid_customer_profile_dict,
+            "phones": [
+                {
+                    "is_primary": True,
+                    "category": "home",
+                    "phone_number": "9012345678",
+                    "country_code": "81",   # missing the '+'
+                }
+            ],
+        }
+        _, result = validate_customer(bad)
+        assert not result.is_valid
+
+    def test_invalid_phone_category_fails(self, valid_customer_profile_dict):
+        """category must be one of {home, mobile}."""
+        bad = {
+            **valid_customer_profile_dict,
+            "phones": [
+                {
+                    "is_primary": True,
+                    "category": "work",     # not in enum
+                    "phone_number": "9012345678",
+                    "country_code": "+81",
+                }
+            ],
+        }
+        _, result = validate_customer(bad)
+        assert not result.is_valid
+
+
+# ===========================================================================
+# Membership
+# ===========================================================================
+
+class TestMembershipValidation:
+    """Record-level validation rules for Membership. All fields are required."""
+
+    def test_happy_path_passes(self, valid_membership_dict):
+        membership, result = validate_membership(valid_membership_dict)
+        assert result.is_valid, f"Expected valid, got errors: {result.errors}"
+        assert membership is not None
+
+    @pytest.mark.parametrize(
+        "missing_field",
+        [
+            "source_type", "source_id", "program_id", "program_name",
+            "membership_id", "rank_name", "created_at", "status", "etl_metadata",
+        ],
+    )
+    def test_missing_required_field_fails(self, valid_membership_dict, missing_field):
+        """All Membership fields are required."""
+        bad = {**valid_membership_dict}
+        del bad[missing_field]
+        _, result = validate_membership(bad)
+        assert not result.is_valid
+        assert any(missing_field in err for err in result.errors)
+
+    def test_invalid_status_fails(self, valid_membership_dict):
+        """status enum is {active, inactive} only."""
+        bad = {**valid_membership_dict, "status": "pending"}
+        _, result = validate_membership(bad)
+        assert not result.is_valid
+
+    def test_membership_created_at_must_be_date_only(self, valid_membership_dict):
+        """Membership.created_at is YYYY-MM-DD Date(NOT datetime)."""
+        bad = {**valid_membership_dict, "created_at": "2021-08-10 00:00:00"}
+        _, result = validate_membership(bad)
+        assert not result.is_valid
+
+
+# ===========================================================================
+# ValidationResult — Row exclusion tracability
+# ===========================================================================
+
+class TestValidationResult:
+    """The ValidationResult contract is critical for auditability."""
+
+    def test_valid_result_has_no_errors(self, valid_customer_profile_dict):
+        _, result = validate_customer(valid_customer_profile_dict)
+        assert result.is_valid is True
+        assert result.errors == []
+
+    def test_invalid_result_carries_record_ref(self, valid_customer_profile_dict):
+        """An exclusion must point back to WHICH record it concerns.
+
+        Without (source_type, source_id), a downstream auditor cannot
+        tell which row from the upstream file was excluded.
+        """
+        bad = {**valid_customer_profile_dict, "guest_type": "invalid"}
+        _, result = validate_customer(bad)
+        assert result.is_valid is False
+        assert result.record_ref is not None
+        assert result.record_ref.get("source_type") == "opera"
+        assert result.record_ref.get("source_id") == "10000001"
+
+    def test_invalid_result_carries_at_least_one_error_message(self, valid_customer_profile_dict):
+        bad = {**valid_customer_profile_dict, "guest_type": "invalid"}
+        _, result = validate_customer(bad)
+        assert len(result.errors) >= 1
+
+
+# ===========================================================================
+# Sync eligibility — Sync-readiness against business rules before output.
+# ===========================================================================
+
+class TestSyncEligibility:
+    """
+    Cases :
+
+    * non_member valid                            → eligible
+    * member with >= 1 active membership          → eligible
+    * member with only inactive memberships       → excluded (assumption as SPEC unclear)
+    * member with NO membership at all            → excluded
+    """
+
+    def _validated(self, factory, dct):
+        """Helper: validate a dict and assert it passed."""
+        obj, result = factory(dct)
+        assert result.is_valid, f"fixture should be valid, got: {result.errors}"
+        return obj
+
+    def test_non_member_is_eligible_without_memberships(self, valid_customer_profile_dict):
+        non_member_dict = {**valid_customer_profile_dict, "guest_type": "non_member"}
+        customer = self._validated(validate_customer, non_member_dict)
+        eligible, _ = check_sync_eligibility(customer, memberships=[])
+        assert eligible is True
+
+    def test_member_with_active_membership_is_eligible(
+        self, valid_customer_profile_dict, valid_membership_dict
+    ):
+        customer = self._validated(validate_customer, valid_customer_profile_dict)
+        membership = self._validated(validate_membership, valid_membership_dict)
+        eligible, _ = check_sync_eligibility(customer, memberships=[membership])
+        assert eligible is True
+
+    def test_member_with_only_inactive_memberships_is_excluded(
+        self, valid_customer_profile_dict, valid_membership_dict
+    ):
+        customer = self._validated(validate_customer, valid_customer_profile_dict)
+        inactive = self._validated(
+            validate_membership,
+            {**valid_membership_dict, "status": "inactive"},
+        )
+        eligible, reason = check_sync_eligibility(customer, memberships=[inactive])
+        assert eligible is False
+        # The reason string must clarify why non-eligible for traceability 
+        assert "active" in reason.lower() or "membership" in reason.lower()
+
+    def test_member_without_any_membership_is_excluded(self, valid_customer_profile_dict):
+        customer = self._validated(validate_customer, valid_customer_profile_dict)
+        eligible, reason = check_sync_eligibility(customer, memberships=[])
+        assert eligible is False
+        assert reason  # non-empty reason string

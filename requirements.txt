@@ -1,1 +1,16 @@
+# Runtime + test dependencies for the customer data pipeline.
+# Install with: pip install -r requirements.txt
+
+# DuckDB — The pipeline's storage layer.
 duckdb>=1.0.0
+
+# Pydantic v2 with the [email] extra — declarative record-level
+# validation. [email] activates EmailStr for RFC 5322 checking.
+pydantic[email]>=2.0.0
+
+# pytest — Test runner.
+pytest>=7.4.0
+
+# pytest-cov — coverage plugin. Drives the TDD loop with
+# `pytest --cov=src --cov-report=term-missing`.
+pytest-cov>=5.0.0
