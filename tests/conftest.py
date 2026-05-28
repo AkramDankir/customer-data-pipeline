@@ -36,7 +36,7 @@ def valid_customer_profile_dict() -> dict:
         "emails": [
             {
                 "is_primary": True,
-                "is_primary": "yamada.taro001@example.com"
+                "email": "yamada.taro001@example.com"
             }
         ],
         "phones": [

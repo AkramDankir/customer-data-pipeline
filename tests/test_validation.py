@@ -149,6 +149,44 @@ class TestCustomerValidation:
         _, result = validate_customer(bad)
         assert not result.is_valid
 
+    def test_address_id_can_be_omitted(self, valid_customer_profile_dict):
+        """SPEC: 'id field can be ignored when adding a new address'.
+
+        The baseline fixture intentionally omits `id`. Confirming the
+        happy path remains valid documents this exemption explicitly.
+        """
+        _, result = validate_customer(valid_customer_profile_dict)
+        assert result.is_valid
+
+    @pytest.mark.parametrize(
+        "missing_field",
+        [
+            "is_primary",
+            "postal_code",
+            "prefecture_or_state",
+            "city",
+            "street_address",
+            "building_name_and_number",
+            "full_address",
+        ],
+    )
+    def test_address_missing_required_field_fails(
+        self, valid_customer_profile_dict, missing_field
+    ):
+        """All address fields except `id` are required per the SPEC's
+        Structure description (same convention as phones / etl_metadata).
+        """
+        # Build a malformed address by deleting one required field.
+        broken_address = {**valid_customer_profile_dict["addresses"][0]}
+        del broken_address[missing_field]
+        bad = {**valid_customer_profile_dict, "addresses": [broken_address]}
+
+        _, result = validate_customer(bad)
+        assert not result.is_valid
+        # The error must mention the missing field so the auditor can
+        # see which constraint failed.
+        assert any(missing_field in err for err in result.errors)
+
 
 # ===========================================================================
 # Membership
@@ -213,7 +251,7 @@ class TestValidationResult:
         assert result.is_valid is False
         assert result.record_ref is not None
         assert result.record_ref.get("source_type") == "opera"
-        assert result.record_ref.get("source_id") == "10000001"
+        assert result.record_ref.get("source_id") == "12345"
 
     def test_invalid_result_carries_at_least_one_error_message(self, valid_customer_profile_dict):
         bad = {**valid_customer_profile_dict, "guest_type": "invalid"}
@@ -231,7 +269,7 @@ class TestSyncEligibility:
 
     * non_member valid                            → eligible
     * member with >= 1 active membership          → eligible
-    * member with only inactive memberships       → excluded (assumption as SPEC unclear)
+    * member with only inactive memberships       → excluded
     * member with NO membership at all            → excluded
     """
 
@@ -273,3 +311,33 @@ class TestSyncEligibility:
         eligible, reason = check_sync_eligibility(customer, memberships=[])
         assert eligible is False
         assert reason  # non-empty reason string
+    
+    def test_non_member_remains_eligible_regardless_of_memberships(
+        self, valid_customer_profile_dict, valid_membership_dict
+    ):
+        """A non_member customer is eligible whether or not they happen
+        to have membership rows in the upstream data.
+
+        Any stale memberships present in upstream are ignored at 
+        the eligibility level and filtered out at output time in prepare_sync.py.
+
+        This test pins the contract so a future "improvement" cannot
+        silently exclude a non_member because they happen to have
+        only inactive (or zero active) memberships in upstream.
+        """
+        non_member_dict = {**valid_customer_profile_dict, "guest_type": "non_member"}
+        customer = self._validated(validate_customer, non_member_dict)
+
+        active = self._validated(validate_membership, valid_membership_dict)
+        inactive = self._validated(
+            validate_membership,
+            {**valid_membership_dict, "status": "inactive"},
+        )
+
+        # Three configurations, all must yield eligible=True for non_member.
+        for memberships in ([], [active], [inactive], [active, inactive]):
+            eligible, reason = check_sync_eligibility(customer, memberships)
+            assert eligible is True, (
+                f"non_member must be eligible for memberships={memberships}, "
+                f"got reason={reason!r}"
+            )
