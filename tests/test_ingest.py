@@ -178,7 +178,7 @@ class TestIngestCustomers:
         ).fetchall()
         assert len(rows) == 1
         assert rows[0][0] == "opera"
-        assert rows[0][1] == "10000001"
+        assert rows[0][1] == "12345"
         assert rows[0][2] is True
         assert rows[0][3] is None  # valid_to NULL while current
 
@@ -419,7 +419,7 @@ class TestRejection:
         assert len(rejected) == 1
         assert rejected[0][0] == "run-001"
         assert rejected[0][1] == "opera"
-        assert rejected[0][2] == "10000001"
+        assert rejected[0][2] == "12345"
         # `errors` is a JSON list of strings; it must mention the
         # offending field so a reviewer can tell why the row was excluded.
         assert "guest_type" in str(rejected[0][3])

@@ -145,6 +145,17 @@ documented so a reviewer can audit and challenge them.
   resilient to upstream serialization quirks. Per-field strictness
   can be re-enabled if a regression demands it.
 
+- **A "row" in the pipeline is the business state, not the upstream
+  payload.** Resolved the ambiguity by treating the *business
+  state* as the row of record: `row_hash` is computed with
+  `etl_metadata` excluded, so the same business data with a different
+  `processed_at` produces no new SCD2 version. The `etl_metadata` of
+  the *first* ingest that materialized a business state is preserved
+  on the row; ingestion events themselves (including no-op idempotent
+  re-runs) are tracked separately in `ingestion_log`. This separation
+  satisfies all three requirements under both literal ("same bytes")
+  and semantic ("same business content") readings of "same input".
+
 
 ## Auto-generated technical docs
 
@@ -190,3 +201,197 @@ options are: (a) move to Zensical, (b) switch to Sphinx + sphinx-
 autodoc-pydantic, or (c) freeze on the current stack with the
 understanding that no new features will be added. Listed as a
 Future Improvement.
+
+
+## Table schemas
+
+The pipeline persists data in five DuckDB tables. The DDL lives in
+`src/sql/schema.sql`  and is loaded and executed by `setup_schema()` from
+`src/ingest/schema.py`.
+
+### Business tables (SCD2)
+
+```sql
+customer_profile (
+    source_type, source_id,                              -- natural key
+    guest_type, last_name, first_name,
+    last_name_kana, first_name_kana, birthday, created_at,
+    emails, phones, addresses, tags,                     -- JSON arrays
+    etl_metadata, row_hash,
+    is_current, valid_from, valid_to,                    -- SCD2
+    PRIMARY KEY (source_type, source_id, valid_from)
+)
+INDEX idx_cp_current (source_type, source_id, is_current)
+
+membership (
+    source_type, source_id, program_id, membership_id,   -- README 4-tuple
+    program_name, rank_name, created_at, status,
+    etl_metadata, row_hash,
+    is_current, valid_from, valid_to,
+    PRIMARY KEY (source_type, source_id, program_id, membership_id, valid_from)
+)
+INDEX idx_m_current (source_type, source_id, is_current)
+```
+
+### Audit tables
+
+```sql
+ingestion_log (
+    run_id PRIMARY KEY,
+    started_at, finished_at,
+    source_file, entity,                                 -- 'customer_profile' | 'membership'
+    records_read, records_inserted, records_unchanged, records_rejected
+)
+
+customer_profile_rejected (
+    rejection_id PRIMARY KEY,
+    run_id, rejected_at,
+    source_type, source_id,                              -- NULL if missing upstream
+    raw_record, errors                                   -- full payload + error list
+)
+
+membership_rejected (...)                                -- same shape as above
+```
+
+## History retention — SCD Type 2
+
+We persist the full history of every customer and membership using
+the SCD Type 2 pattern: each business change becomes a new row, and
+the previous row is closed by setting `is_current = FALSE` and
+`valid_to = now`. The currently authoritative version of any natural
+key is the row with `is_current = TRUE` (which also has
+`valid_to IS NULL`).
+
+This satisfies the *"every row ingested from JSONL must be preserved"*
+requirement while keeping current-state queries fast (one indexed
+predicate).
+
+Chose SCD2 on the full row rather than splitting arrays (emails,
+phones, addresses) into their own SCD2 tables. The trade-off: one
+table per entity keeps the code small and is appropriate for the
+volume of this project; per-attribute SCD2 is listed as a Future
+Improvement for production scale.
+
+**Time modeling — single-axis (known limitation).** Both `valid_from`
+and `valid_to` reflect *system time*: the moment our pipeline observed
+the change (`now` at ingest time), not the moment upstream business
+activity actually occurred. A more rigorous design would be
+bi-temporal: `valid_from` / `valid_to` driven by
+`etl_metadata.processed_at` for business validity, plus a separate
+`ingested_at` column for system observation — the two can legitimately
+differ if upstream batches are processed with a delay. Chose
+single-axis time for simplicity and acknowledge the limit: queries of
+the form *"what was X's state at business time T?"* are answered
+approximately (assuming negligible upstream-to-pipeline latency).
+Bi-temporal modeling is listed as a Future Improvement.
+
+## Delta identification — row_hash
+
+Every persisted row carries a SHA256 of its business fields (`row_hash`
+column). Computed by `compute_row_hash()` with `etl_metadata` excluded
+by default; the JSON encoding is canonical (`sort_keys=True`, no
+whitespace, `ensure_ascii=False`).
+
+On every ingest, the new row's hash is compared to the current row's
+hash for the same natural key. Three branches:
+
+| Old | New | Action |
+| --- | --- | --- |
+| No current row | any new | INSERT new version |
+| `hash_old == hash_new` | identical | NO-OP (no insert, no update) |
+| `hash_old != hash_new` | changed | close old, INSERT new |
+
+Excluding `etl_metadata` from the hash means a fresh `processed_at` or
+a different `source_file` does NOT create a spurious new version. This
+is the cornerstone of the idempotency contract below.
+
+**Order sensitivity (known limitation).** The hash is computed over
+arrays (emails, phones, addresses, tags) in the order upstream emits
+them. If a source re-emits the same business content with elements
+reordered (e.g. swapping the position of two emails), the hash differs
+and a spurious new SCD2 version is created. Implementing an
+order-agnostic hash via canonical sorting before hashing is
+straightforward (~15 LoC, ~3 tests) but was deliberately deferred:
+order changes from a well-behaved upstream are rare, and keeping the
+hash order-sensitive means this pipeline acts as a detector for
+unstable array ordering — a useful diagnostic signal rather than a
+silent quirk. Listed as a Future Improvement.
+
+## Idempotency
+
+Re-running `python -m src.ingest` against the same input JSONL does
+NOT affect the final business state of the database. Concretely:
+
+* Running twice in a row produces zero new business rows on the
+  second run (`records_inserted=0, records_unchanged=N`).
+* Re-running with only `etl_metadata` updated (e.g. a new
+  `processed_at`) also produces zero new rows — the upstream business
+  payload defines the "row", not the pipeline plumbing metadata.
+
+Both branches are pinned by tests (`TestIngestCustomers ::
+test_repeat_ingest_same_hash_is_a_noop` and
+`test_etl_metadata_change_alone_is_a_noop`).
+
+The audit trail in `ingestion_log` still records the no-op run, so
+*"did this pipeline run?"* and *"did it change anything?"* remain two
+answerable, independent questions.
+
+**Scope of idempotency.** The idempotency contract above applies to
+the *business state* — the SCD2 tables `customer_profile` and
+`membership`. The audit tables (`customer_profile_rejected`,
+`membership_rejected`, `ingestion_log`) are append-only journals: a
+re-run against the same input adds a new `ingestion_log` row (which
+will show `inserted=0, unchanged=N`) and re-appends the per-record
+rejections under a new `run_id`. Deduplicating rejections by
+`(source_type, source_id, errors_hash)` is listed as a Future
+Improvement; until then, downstream queries should group by `run_id`
+if they want a single representative copy per record.
+
+## Inspecting the DuckDB database
+
+The pipeline produces a persistent DuckDB database at
+`src/db/pipeline.duckdb`. To run ad-hoc queries against it after an
+ingestion run, choose one of two equivalent paths.
+
+### Option A — DuckDB CLI
+
+The DuckDB command-line shell is the most ergonomic option for
+interactive exploration. It is NOT bundled with the Python `duckdb`
+package — install it separately:
+
+```bash
+# Ubuntu / WSL
+sudo snap install duckdb
+
+# macOS
+brew install duckdb
+
+# Other platforms: standalone binaries at
+# https://duckdb.org/docs/installation/
+```
+
+Then:
+
+```bash
+duckdb src/db/pipeline.duckdb
+# Inside the REPL:
+.tables
+SELECT COUNT(*) FROM customer_profile WHERE is_current = TRUE;
+```
+
+### Option B — Python (no extra install)
+
+The Python `duckdb` package is already a project dependency, so any
+query can be run via a one-liner without installing the CLI:
+
+```bash
+python <<'PY'
+import duckdb
+conn = duckdb.connect("src/db/pipeline.duckdb", read_only=True)
+print(conn.execute("SELECT COUNT(*) FROM customer_profile").fetchone())
+conn.close()
+PY
+```
+
+Use Option B in scripts, CI, or environments without sudo; Option A
+for interactive exploration.
