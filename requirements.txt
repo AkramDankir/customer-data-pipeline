@@ -14,3 +14,16 @@ pytest>=7.4.0
 # pytest-cov — coverage plugin. Drives the TDD loop with
 # `pytest --cov=src --cov-report=term-missing`.
 pytest-cov>=5.0.0
+
+# Documentation — auto-generated from Pydantic models and docstrings.
+# Optional at runtime; only needed for `mkdocs serve` / `mkdocs build`.
+
+# Versions chosen in light of the MkDocs 2.0 ecosystem situation
+# (Feb-Apr 2026). mkdocs-material 9.7.5+ pins `mkdocs<2` transitively,
+# which keeps the build reproducible. See SOLUTION.md / Limitations.
+mkdocs>=1.6.0,<2
+mkdocs-material>=9.7.5
+mkdocstrings[python]>=0.27.0
+# Ruff — code formatter; enables prettier signature rendering by
+# mkdocstrings. Also drives future linting in CI.
+ruff>=0.6.0

@@ -144,3 +144,49 @@ documented so a reviewer can audit and challenge them.
   arriving as `"145"` is accepted as `145`. This makes the pipeline
   resilient to upstream serialization quirks. Per-field strictness
   can be re-enabled if a regression demands it.
+
+
+## Auto-generated technical docs
+
+The Python API of `src/validation.py` is rendered to a static
+documentation site by **MkDocs + Material + mkdocstrings**, reading
+the Google-style docstrings and the Pydantic `Field(description,
+examples)` metadata directly from the source code. No doc
+duplication, no drift between code and docs.
+
+The site is **not built into the repository** — it is regenerated on
+demand:
+
+```bash
+pip install -r requirements.txt
+mkdocs serve         # live-reload at http://127.0.0.1:8000
+mkdocs build         # static site under ./site/
+```
+
+The choice of MkDocs over Sphinx is pragmatic: setup is easy,
+Material theme is production-grade out of the box,
+and `mkdocstrings[python]` natively understands Pydantic v2 — so
+adding a new model in `validation.py` requires zero documentation
+work to surface it on the rendered site.
+
+This is the equivalent of **Great Expectations' Data Docs** for our
+stack: a discoverable, browsable artifact that lets a data
+consumer answer *"what fields does a customer record have, and
+what rules must they satisfy?"* without reading Python source.
+
+### Known limitation: MkDocs ecosystem in transition
+
+As of early 2026, the MkDocs ecosystem entered a period of
+fragmentation: MkDocs 2.0 was announced as a backward-incompatible
+rewrite that removes plugin support, and Material for MkDocs (the
+theme we use) declared incompatibility and pivoted to a new tool
+called Zensical. The stack chosen here remains functional today —
+`mkdocs-material >= 9.7.5` pins `mkdocs < 2` transitively so the
+build is reproducible — and Material is committed to bug fixes and
+security updates until November 2026.
+
+For a longer-lived version of this project, the documented migration
+options are: (a) move to Zensical, (b) switch to Sphinx + sphinx-
+autodoc-pydantic, or (c) freeze on the current stack with the
+understanding that no new features will be added. Listed as a
+Future Improvement.

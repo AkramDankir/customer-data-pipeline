@@ -1,0 +1,71 @@
+# MkDocs configuration for the auto-generated technical docs.
+#
+# Generate locally:
+#     mkdocs serve         # live-reload at http://127.0.0.1:8000
+#     mkdocs build         # static site under ./site/
+#
+# The Python API is rendered by mkdocstrings, which reads
+# Google-style docstrings and Pydantic Field(description, examples)
+# directly from src/validation.py — no doc duplication, no drift.
+
+site_name: Customer Data Pipeline
+site_description: >-
+  End-to-end batch pipeline ingesting customer and membership data
+  into DuckDB and emitting a sync-ready JSONL output.
+docs_dir: docs
+site_dir: site
+
+# Material theme — production-grade, accessible, full-text search.
+theme:
+  name: material
+  features:
+    - navigation.sections    # collapsible left nav
+    - navigation.expand      # auto-expand current section
+    - content.code.copy      # one-click copy on code blocks
+    - search.suggest
+    - search.highlight
+  palette:
+    # Single theme for simplicity; users with a dark-mode preference
+    # already get it via the browser if Material detects prefers-color-scheme.
+    - scheme: default
+      primary: indigo
+      accent: indigo
+
+# Navigation structure — kept minimal on purpose.
+nav:
+  - Overview: index.md
+  - Schemas: schemas.md
+  - Validators: validators.md
+
+# mkdocstrings configuration. The `python` handler is responsible for
+# reading docstrings and Pydantic metadata; options below control how
+# much is shown per object.
+plugins:
+  - search
+  - mkdocstrings:
+      default_handler: python
+      handlers:
+        python:
+          paths: [.]                 # let it find `src.*` from repo root
+          options:
+            docstring_style: google
+            show_source: false        # include the source code as collapsed block
+            show_root_heading: true  # render an H2/H3 for the rendered object
+            show_root_full_path: false
+            members_order: source    # respect the order in the .py file
+            separate_signature: true # signature on its own line, nicer to read
+            show_signature_annotations: true
+            merge_init_into_class: true
+            filters:
+              - "!^_"                # hide private members (e.g. _validate_hiragana)
+
+# Light Markdown extensions — enough to make code blocks and admonitions
+# render cleanly without going overboard.
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - toc:
+      permalink: true

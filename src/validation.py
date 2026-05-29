@@ -737,9 +737,9 @@ def validate_customer(
         A tuple ``(customer, result)``:
 
         * ``(CustomerProfile, ValidationResult(is_valid=True))`` if
-          every rule passes.
+            every rule passes.
         * ``(None, ValidationResult(is_valid=False, errors=[...]))``
-          otherwise, with one message per violated rule.
+            otherwise, with one message per violated rule.
     """
     ref = _record_ref(record)
     try:
@@ -817,8 +817,8 @@ def check_sync_eligibility(
 
         * ``(True, "")`` if the customer is sync-eligible.
         * ``(False, "<reason>")`` otherwise. ``reason`` is
-          human-readable and contains enough context (counts, status)
-          to be logged as-is.
+            human-readable and contains enough context (counts, status)
+            to be logged as-is.
     """
     # non_members bypass the membership requirement entirely.
     if customer.guest_type == GuestType.non_member:
