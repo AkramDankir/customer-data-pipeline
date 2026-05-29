@@ -91,3 +91,36 @@ def valid_membership_dict() -> dict:
             "processed_at": "2025-01-01 09:00:00",
         },
     }
+
+
+# DuckDB fixture — in-memory, isolated per test
+
+import duckdb
+
+
+@pytest.fixture
+def duckdb_conn():
+    """In-memory DuckDB connection, scoped to the test.
+
+    Every test starts with a fresh, empty database; the :memory:
+    instance disappears with the connection close. No filesystem
+    side effects, no cross-test pollution.
+    """
+    conn = duckdb.connect(":memory:")
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def initialized_db(duckdb_conn):
+    """In-memory DuckDB connection with the full schema created.
+
+    Convenience fixture for tests that want to skip the setup_schema
+    step and go straight to ingest behavior testing.
+    """
+    from src.ingest import setup_schema
+
+    setup_schema(duckdb_conn)
+    return duckdb_conn
