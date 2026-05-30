@@ -38,21 +38,29 @@ from src.validation import CustomerProfile, Membership
 class TestSchema:
     """The 5 tables and the indexes must exist after setup_schema()."""
 
-    def test_setup_creates_all_5_tables(self, duckdb_conn):
-        """Every table named in the design must be created."""
+    def test_setup_creates_all_required_tables (self, duckdb_conn):
+        """The ingest layer requires 5 tables to exist after setup.
+        The schema may legitimately contain additional tables created
+        for other layers (e.g. sync_log, sync_rejected from
+        prepare_sync); the assertion uses a subset check so future
+        additions to schema.sql don't break this test.
+        """
         setup_schema(duckdb_conn)
         rows = duckdb_conn.execute(
             "SELECT table_name FROM information_schema.tables "
             "WHERE table_schema = 'main' ORDER BY table_name"
         ).fetchall()
         names = {r[0] for r in rows}
-        assert names == {
+        required = {
             "customer_profile",
             "customer_profile_rejected",
             "ingestion_log",
             "membership",
             "membership_rejected",
-        }, f"Unexpected tables: {names}"
+        }
+        assert required.issubset(names), (
+            f"missing required ingest tables: {required - names}"
+        )
 
     def test_setup_is_idempotent(self, duckdb_conn):
         """Calling setup_schema twice must not raise.

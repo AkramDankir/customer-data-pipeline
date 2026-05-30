@@ -124,3 +124,110 @@ def initialized_db(duckdb_conn):
 
     setup_schema(duckdb_conn)
     return duckdb_conn
+
+
+# ---------------------------------------------------------------------------
+# Direct-SQL insertion helpers — used by test_prepare_sync.py to set up
+# precise DB states without going through ingest_*. Keeps prepare_sync
+# tests isolated from any ingest-layer behavior.
+# ---------------------------------------------------------------------------
+
+from datetime import datetime as _dt
+
+import json as _json
+
+
+def _insert_customer_row(
+    conn,
+    *,
+    source_type: str,
+    source_id: str,
+    guest_type: str = "member",
+    last_name: str = "山田",
+    first_name: str = "太郎",
+    emails: list[dict] | None = None,
+    is_current: bool = True,
+    valid_from: _dt | None = None,
+    valid_to: _dt | None = None,
+    row_hash: str = "test-hash",
+) -> None:
+    """Insert one customer_profile row with minimal fields filled.
+
+    Sensible defaults so tests only specify what they care about.
+    Used to build precise scenarios (conflicts, ineligibility, etc.)
+    without driving the ingest pipeline.
+    """
+    valid_from = valid_from or _dt(2025, 1, 1, 9, 0, 0)
+    etl = {
+        "source_system": source_type,
+        "source_file": "test.jsonl",
+        "processed_at": "2025-01-01 09:00:00",
+    }
+    conn.execute(
+        "INSERT INTO customer_profile ("
+        "  source_type, source_id, guest_type, last_name, first_name,"
+        "  emails, etl_metadata, row_hash,"
+        "  is_current, valid_from, valid_to) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            source_type, source_id, guest_type, last_name, first_name,
+            _json.dumps(emails, ensure_ascii=False) if emails else None,
+            _json.dumps(etl, ensure_ascii=False),
+            row_hash,
+            is_current, valid_from, valid_to,
+        ],
+    )
+
+
+def _insert_membership_row(
+    conn,
+    *,
+    source_type: str,
+    source_id: str,
+    program_id: int = 1,
+    program_name: str = "Test Program",
+    membership_id: str = "MBR_TEST_001",
+    rank_name: str = "Gold",
+    created_at: str = "2022-01-01",
+    status: str = "active",
+    is_current: bool = True,
+    valid_from: _dt | None = None,
+    row_hash: str = "test-hash",
+) -> None:
+    """Insert one membership row with minimal fields filled."""
+    valid_from = valid_from or _dt(2025, 1, 1, 9, 0, 0)
+    etl = {
+        "source_system": source_type,
+        "source_file": "test.jsonl",
+        "processed_at": "2025-01-01 09:00:00",
+    }
+    conn.execute(
+        "INSERT INTO membership ("
+        "  source_type, source_id, program_id, program_name, membership_id,"
+        "  rank_name, created_at, status, etl_metadata, row_hash,"
+        "  is_current, valid_from, valid_to) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            source_type, source_id, program_id, program_name, membership_id,
+            rank_name, created_at, status,
+            _json.dumps(etl, ensure_ascii=False),
+            row_hash,
+            is_current, valid_from, None,
+        ],
+    )
+
+
+@pytest.fixture
+def insert_customer(initialized_db):
+    """Factory fixture: callable that inserts a customer_profile row."""
+    def _factory(**kwargs):
+        _insert_customer_row(initialized_db, **kwargs)
+    return _factory
+
+
+@pytest.fixture
+def insert_membership(initialized_db):
+    """Factory fixture: callable that inserts a membership row."""
+    def _factory(**kwargs):
+        _insert_membership_row(initialized_db, **kwargs)
+    return _factory

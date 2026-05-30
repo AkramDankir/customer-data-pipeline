@@ -121,3 +121,44 @@ CREATE TABLE IF NOT EXISTS membership_rejected (
     raw_record         JSON NOT NULL,
     errors             JSON NOT NULL
 );
+
+
+-- ===========================================================================
+-- sync_log
+-- ===========================================================================
+-- One row per prepare_sync run. Mirror of ingestion_log for the sync
+-- layer. Records how many customers/memberships were read, how many
+-- were excluded (split by reason), and how many ended up in the
+-- output JSONL.
+CREATE TABLE IF NOT EXISTS sync_log (
+    run_id                          VARCHAR PRIMARY KEY,
+    started_at                      TIMESTAMP NOT NULL,
+    finished_at                     TIMESTAMP,
+    output_file                     VARCHAR NOT NULL,
+    customers_read                  INTEGER NOT NULL,
+    memberships_read                INTEGER NOT NULL,
+    customers_excluded_eligibility  INTEGER NOT NULL,
+    customers_excluded_conflict     INTEGER NOT NULL,
+    customers_written               INTEGER NOT NULL
+);
+
+
+-- ===========================================================================
+-- sync_rejected
+-- ===========================================================================
+-- Records that passed ingest-time validation but are excluded from
+-- the sync output at prepare_sync time. Reasons:
+--   * 'sync_ineligible' — member with no active membership
+--   * 'email_conflict'  — at least one email shared with another
+--                         current customer
+-- Independent from customer_profile_rejected / membership_rejected,
+-- which track *ingest-time* validation failures.
+CREATE TABLE IF NOT EXISTS sync_rejected (
+    rejection_id   VARCHAR PRIMARY KEY,
+    run_id         VARCHAR NOT NULL,
+    rejected_at    TIMESTAMP NOT NULL,
+    source_type    VARCHAR NOT NULL,
+    source_id      VARCHAR NOT NULL,
+    reason         VARCHAR NOT NULL,
+    details        JSON NOT NULL
+);
