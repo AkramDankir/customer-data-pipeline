@@ -156,6 +156,23 @@ documented so a reviewer can audit and challenge them.
   satisfies all three requirements under both literal ("same bytes")
   and semantic ("same business content") readings of "same input".
 
+- **Cross-customer email uniqueness is enforced at sync time, not at
+  ingest time.** The SPEC requires *"Each email address must be unique
+  across all customers"*. We enforce this constraint at the sync layer
+  (`prepare_sync.py`), not at ingest, for three reasons: 
+  (a) the SPEC states the invariant on the synced output, 
+    not on the storage layer;
+  (b) enforcement at ingest makes record acceptance dependent on
+  arrival order, which would break determinism under upstream
+  re-ordering; 
+  (c) two `is_current` customers sharing an email is
+  typically a signal of upstream data quality (e.g. duplicate profile
+  creation) that warrants manual investigation — destroying one of
+  the two at ingest would erase that signal. Concretely: both
+  conflicting customers are excluded from the sync output, with an
+  entry in `sync_rejected` (reason=`email_conflict`). They remain in
+  the SCD2 tables, visible to data stewards.
+
 
 ## Auto-generated technical docs
 
@@ -347,6 +364,92 @@ rejections under a new `run_id`. Deduplicating rejections by
 Improvement; until then, downstream queries should group by `run_id`
 if they want a single representative copy per record.
 
+
+## Running the pipeline
+
+After setting up the environment (see Setup), the pipeline runs in
+two stages, each invoked as a Python module:
+
+```bash
+# Stage 1 — ingest upstream JSONL into the DuckDB SCD2 tables
+python -m src.ingest
+
+# Stage 2 — produce the sync-ready JSONL output from the DB
+python -m src.prepare_sync
+```
+
+Each command emits a one-line INFO summary with its counters
+(records read, inserted, unchanged, rejected for ingest; customers
+read, written, excluded by reason for sync). Re-running either stage
+against the same input is idempotent: ingest writes no new business
+rows on the second run; prepare_sync produces byte-identical JSONL
+output.
+
+Outputs:
+
+- DuckDB database: `src/db/pipeline.duckdb` (created on first ingest)
+- Sync-ready JSONL: `src/data/output/sync_output.jsonl`
+
+## Code structure
+
+The two scripts named in the assignment Deliverables
+(`src/ingest.py`, `src/prepare_sync.py`) are **runnable entry points**.
+The first is a package (`src/ingest/`) exposed via `python -m src.ingest`
+through a `__main__.py` shim that delegates to `src/ingest/cli.py`;
+the package decomposition (`schema.py`, `hashing.py`, `_scd2.py`,
+`customers.py`, `memberships.py`, `audit.py`, `cli.py`) factors the
+SCD2 algorithm into a single generic helper and keeps each module
+focused. The second (`src/prepare_sync.py`) stays as a single file
+because its scope is narrower, contains no duplication to factor
+but could be refactored in the same way the ingest part was done, 
+in a future improvement run.
+
+The function signatures provided (`read_jsonl`, `read_from_db`)
+are bootstrap helpers, not API contracts. Refined them where
+it improved the design:
+
+- `read_jsonl` is replaced by `iter_jsonl`, a streaming generator that
+  yields one decoded record at a time. Memory usage is O(1)
+  regardless of file size; the downstream ingest functions accept
+  any iterable, so the change is transparent at the call site.
+- `read_from_db` retains its suggested shape but parses JSON-typed
+  columns at read time, so the caller does not need to know the
+  storage representation.
+
+## Cross-record validation
+
+The record-level validation layer (`src/validation.py`) cannot
+express invariants that span multiple customers. Two such invariants
+exist in this pipeline and are enforced at sync time, in
+`src/prepare_sync.py`:
+
+- **Cross-customer email uniqueness.** Two `is_current=TRUE` customers
+  must not share an email address (case-insensitive comparison). When
+  a conflict is detected, both involved customers are excluded from
+  the sync output, with an entry in `sync_rejected` carrying
+  `reason='email_conflict'` and structured `details` listing the
+  conflicting emails and other owners. See Assumptions for the
+  rationale behind enforcing this at sync time rather than ingest
+  time.
+
+- **Sync-eligibility membership join.** A `member` customer is
+  sync-eligible only if they have at least one Membership row with
+  `status='active'`. The join is performed on the natural key
+  `(source_type, source_id)`. Customers failing this rule are logged
+  to `sync_rejected` with `reason='sync_ineligible'`.
+
+Customers excluded by either rule remain in the SCD2 tables (history
+is preserved); they are absent only from the sync feed.
+*"why was customer X not in the sync output?"* could be answered via:
+
+```sql
+SELECT reason, details
+FROM sync_rejected
+WHERE source_type = ? AND source_id = ?
+ORDER BY rejected_at DESC;
+```
+
+
 ## Inspecting the DuckDB database
 
 The pipeline produces a persistent DuckDB database at
@@ -395,3 +498,4 @@ PY
 
 Use Option B in scripts, CI, or environments without sudo; Option A
 for interactive exploration.
+

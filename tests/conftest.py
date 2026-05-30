@@ -213,7 +213,7 @@ def _insert_membership_row(
             _json.dumps(etl, ensure_ascii=False),
             row_hash,
             is_current, valid_from, None,
-        ],
+        ]
     )
 
 

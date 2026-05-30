@@ -16,7 +16,7 @@ import json
 import logging
 import uuid
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Optional, Iterable
 import duckdb
 
 from src.ingest._scd2 import Scd2Spec, apply_scd2
@@ -88,12 +88,17 @@ _CUSTOMER_SCD2 = Scd2Spec(
 
 def ingest_customers(
     conn: duckdb.DuckDBPyConnection,
-    records: list[dict],
+    records: Iterable[dict],
     source_file: str,
     run_id: Optional[str] = None,
     now: Optional[datetime] = None,
 ) -> dict:
     """Ingest a batch of customer records into the SCD2 table.
+
+    Accepts any iterable of dicts — typically a list (tests) or a
+    streaming generator (production via iter_jsonl). The ``read``
+    counter is incremented as we iterate, so we never need to
+    materialize the input.
 
     Algorithm:
 
@@ -117,9 +122,10 @@ def ingest_customers(
     run_id = run_id or uuid.uuid4().hex
     now = now or datetime.now()
 
-    counters = {"read": len(records), "inserted": 0, "unchanged": 0, "rejected": 0}
+    counters = {"read": 0, "inserted": 0, "unchanged": 0, "rejected": 0}
 
     for raw in records:
+        counters["read"] += 1
         model, result = validate_customer(raw)
 
         if not result.is_valid:

@@ -10,6 +10,7 @@ import json
 import logging
 from datetime import datetime
 from pathlib import Path
+from typing import Iterator
 import duckdb
 
 from src.config import DB_PATH, INPUT_DIR, LOG_FORMAT, LOG_LEVEL
@@ -21,15 +22,29 @@ from src.ingest.schema import setup_schema
 logger = logging.getLogger(__name__)
 
 
-def read_jsonl(filepath: Path) -> list[dict]:
-    """Read a JSONL file into a list of dicts."""
-    records: list[dict] = []
+def iter_jsonl(filepath: Path) -> Iterator[dict]:
+    """Yield one decoded dict per non-empty line of a JSONL file.
+
+    Streaming alternative to reading the whole file into memory: O(1)
+    memory regardless of file size. The downstream ingest functions
+    accept any iterable, so the generator is transparent to callers.
+
+    This replaces the original ``read_jsonl`` stub provided in the
+    assignment repository — a bootstrap helper, not an API contract.
+    See SOLUTION.md / Code structure for the rationale.
+
+    Args:
+        filepath: Path to a JSONL file (one JSON object per line,
+            blank lines tolerated).
+
+    Yields:
+        One ``dict`` per non-empty line.
+    """
     with open(filepath, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if line:
-                records.append(json.loads(line))
-    return records
+                yield json.loads(line)
 
 
 def main() -> None:
@@ -47,10 +62,9 @@ def main() -> None:
         setup_schema(conn)
         now = datetime.now()
 
-        customer_records = read_jsonl(INPUT_DIR / "customer_profile.jsonl")
         c_counters = ingest_customers(
             conn,
-            records=customer_records,
+            records=iter_jsonl(INPUT_DIR / "customer_profile.jsonl"),
             source_file="customer_profile.jsonl",
             now=now,
         )
@@ -60,10 +74,9 @@ def main() -> None:
             c_counters,
         )
 
-        membership_records = read_jsonl(INPUT_DIR / "membership.jsonl")
         m_counters = ingest_memberships(
             conn,
-            records=membership_records,
+            records=iter_jsonl(INPUT_DIR / "membership.jsonl"),
             source_file="membership.jsonl",
             now=now,
         )
