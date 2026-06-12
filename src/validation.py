@@ -499,7 +499,7 @@ class CustomerProfile(BaseModel):
         SPEC: *"Duplicate email addresses within the same record are
         not permitted."* This is a cross-field rule (inspects the whole
         ``emails`` list) so it lives in a ``model_validator`` rather
-        than a per-field one. Comparison is case-insensitive: RFC 5321
+        than a per-field one. Comparison is case-insensitive: RFC 5322
         makes the local part theoretically case-sensitive but mailbox
         practice does not.
 
@@ -520,6 +520,55 @@ class CustomerProfile(BaseModel):
                     )
                 seen.add(key)
         return self
+    
+    @model_validator(mode="after")
+    def _at_most_one_primary_per_contact_list(self) -> "CustomerProfile":
+        """
+        Enforce the 'at most one primary contact' invariant across emails,
+        phones, and addresses.
+
+        Each of these lists represents a heterogeneous set of contact methods
+        where exactly one may be marked as primary. Zero primaries is permitted
+        (the list may exist with no designated primary entry); two or more
+        is a contract violation that could be silently mishandled downstream.
+
+        The check is in 'after' mode because it depends on each individual 
+        contact item being already validated and parsed into it's typed model
+        (Email, Phone, Address) - accessing .is_primary wouldn't be safe on 
+        a raw dict otherwise.
+
+        Returns:
+            The model instance unchanged once validated.
+
+        Raises:
+            ValueError: If any of the contact lists contains more than one item
+            with is_primary=True. The error names the offending list so the 
+            rejection audit can pinpoint the cause.
+        """
+
+        # The lists that carry an is_primary boolean per item
+        _CONTACT_LIST_FIELDS = ("emails", "phones", "addresses")
+
+        for field_name in _CONTACT_LIST_FIELDS:
+            # getattr handles the case where the field is Optional and not populated
+            items = getattr(self, field_name, None)
+
+            # None or empty list: no violation, skip
+            if not items:
+                continue
+
+            # Count is_primary=True items
+            primary_count = sum(1 for item in items if item.is_primary)
+
+            # The invariant: at most one primary per list
+            if primary_count > 1:
+                raise ValueError(
+                    f"multiple is_primary=True entries detected in '{field_name}' "
+                    f"(found {primary_count}, expected at most 1)"
+                )
+        
+        return self
+
 
 
 class Membership(BaseModel):

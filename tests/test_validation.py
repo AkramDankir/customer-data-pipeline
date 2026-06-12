@@ -16,6 +16,7 @@ Organization
 * TestSyncEligibility       — the business rule that gates the output
 """
 
+from pydantic import ValidationError
 import pytest
 
 # NOTE :
@@ -341,3 +342,153 @@ class TestSyncEligibility:
                 f"non_member must be eligible for memberships={memberships}, "
                 f"got reason={reason!r}"
             )
+    
+
+class TestAtMostOnePrimaryContactInvariant:
+    """
+    Verify the 'at most one is_primary=True' invariant across the three
+    contact lists on CustomerProfile: emails, phones, addresses.
+
+    Each test exercises one of the six edge cases identified during design:
+      - empty / None lists are valid
+      - zero primaries valid
+      - exactly one primary valid (happy path)
+      - two primaries invalid
+      - mixed valid + invalid coexistence within the same record
+    """
+
+    # A minimal base payload to keep tests focused — only fields under
+    # test vary across cases; everything else stays constant. This is
+    # the 'object mother' pattern adapted for Pydantic.
+    @pytest.fixture
+    def base_customer_payload(self) -> dict:
+        return {
+            "source_type": "opera",
+            "source_id": "TEST001",
+            "guest_type": "member",
+            "last_name": "山田",
+            "first_name": "太郎",
+            "last_name_kana": "やまだ",
+            "first_name_kana": "たろう",
+            "etl_metadata": {
+                "source_system": "opera",
+                "source_file": "test.jsonl",
+                "processed_at": "2025-01-01 09:00:00",
+            },
+        }
+
+    def test_empty_emails_list_is_valid(self, valid_customer_profile_dict):
+        """Empty list: the invariant is vacuously satisfied (no primaries)."""
+        payload = {**valid_customer_profile_dict, "emails": []}
+        # If validation succeeds, the test passes — no assertion needed
+        # beyond construction not raising.
+        CustomerProfile.model_validate(payload)
+
+    def test_none_emails_is_valid(self, valid_customer_profile_dict):
+        """None: Optional[list] unset, no primaries to count."""
+        # emails is intentionally absent from the payload — Pydantic
+        # treats this as the field's default (None for Optional).
+        CustomerProfile.model_validate(valid_customer_profile_dict)
+
+    def test_one_primary_email_is_valid(self, valid_customer_profile_dict):
+        """Happy path: exactly one is_primary=True."""
+        payload = {
+            **valid_customer_profile_dict,
+            "emails": [
+                {"is_primary": True, "email": "primary@x.jp"},
+                {"is_primary": False, "email": "secondary@x.jp"},
+            ],
+        }
+        CustomerProfile.model_validate(payload)
+
+    def test_zero_primary_emails_is_valid(self, valid_customer_profile_dict):
+        """Edge case: list exists, none marked primary. Permitted by design."""
+        payload = {
+            **valid_customer_profile_dict,
+            "emails": [
+                {"is_primary": False, "email": "a@x.jp"},
+                {"is_primary": False, "email": "b@x.jp"},
+            ],
+        }
+        CustomerProfile.model_validate(payload)
+
+    def test_two_primary_emails_raises(self, valid_customer_profile_dict):
+        """The bug being fixed: multiple is_primary=True must reject."""
+        payload = {
+            **valid_customer_profile_dict,
+            "emails": [
+                {"is_primary": True, "email": "a@x.jp"},
+                {"is_primary": True, "email": "b@x.jp"},
+            ],
+        }
+        # pytest.raises catches the Pydantic ValidationError that wraps
+        # our ValueError. The 'match' kwarg asserts the error message
+        # mentions the offending field — part of the audit contract.
+        with pytest.raises(ValidationError, match="emails"):
+            CustomerProfile.model_validate(payload)
+
+    def test_two_primary_phones_raises(self, valid_customer_profile_dict):
+        """Same invariant, different field — proves the validator is generic."""
+        payload = {
+            **valid_customer_profile_dict,
+            "phones": [
+                {"is_primary": True, "category": "home",
+                 "phone_number": "1111111111", "country_code": "+81"},
+                {"is_primary": True, "category": "mobile",
+                 "phone_number": "2222222222", "country_code": "+81"},
+            ],
+        }
+        with pytest.raises(ValidationError, match="phones"):
+            CustomerProfile.model_validate(payload)
+
+    def test_two_primary_addresses_raises(self, valid_customer_profile_dict):
+        """Same invariant, third field — completes the generic coverage."""
+        payload = {
+            **valid_customer_profile_dict,
+            "addresses": [
+                {"is_primary": True, "postal_code": "100-0001",
+                 "prefecture_or_state": "東京都", "city": "千代田区",
+                 "street_address": "1-1-1", "building_name_and_number": "",
+                 "full_address": "", "id": None},
+                {"is_primary": True, "postal_code": "200-0002",
+                 "prefecture_or_state": "東京都", "city": "中央区",
+                 "street_address": "2-2-2", "building_name_and_number": "",
+                 "full_address": "", "id": None},
+            ],
+        }
+        with pytest.raises(ValidationError, match="addresses"):
+            CustomerProfile.model_validate(payload)
+
+    def test_mixed_lists_all_valid_passes(self, valid_customer_profile_dict):
+        """One primary per list across all three lists — all valid simultaneously."""
+        payload = {
+            **valid_customer_profile_dict,
+            "emails": [{"is_primary": True, "email": "a@x.jp"}],
+            "phones": [{"is_primary": True, "category": "home",
+                        "phone_number": "1111111111", "country_code": "+81"}],
+            "addresses": [{"is_primary": True, "postal_code": "100-0001",
+                           "prefecture_or_state": "東京都", "city": "千代田区",
+                           "street_address": "1-1-1",
+                           "building_name_and_number": "",
+                           "full_address": "", "id": None}],
+        }
+        CustomerProfile.model_validate(payload)
+
+    def test_one_list_violates_other_lists_valid_raises(self, valid_customer_profile_dict):
+        """
+        Mixed valid-invalid case: emails OK, phones violates.
+        Tests that the violation is detected even when other lists are clean —
+        validator doesn't short-circuit on the first valid list.
+        """
+        payload = {
+            **valid_customer_profile_dict,
+            "emails": [{"is_primary": True, "email": "a@x.jp"}],
+            "phones": [
+                {"is_primary": True, "category": "home",
+                 "phone_number": "1111111111", "country_code": "+81"},
+                {"is_primary": True, "category": "mobile",
+                 "phone_number": "2222222222", "country_code": "+81"},
+            ],
+        }
+        with pytest.raises(ValidationError, match="phones"):
+            CustomerProfile.model_validate(payload)
